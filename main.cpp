@@ -31,6 +31,7 @@ int cneti=0;
 
 Yolo26Models *models;
 Yolo26Models *dmodels;
+Yolo26Models *remodels;
 
 std::vector<Model> base_models = {
     {"yolo26n.onnx","Yolo26n"},
@@ -55,6 +56,11 @@ std::vector<Model> depth_models = {
     {"yolo26s-depth.onnx","Yolo26s Depth"},
     {"yolo26m-depth.onnx","Yolo26m Depth"},
     {"yolo26l-depth.onnx","Yolo26l Depth"}
+};
+
+std::vector<Model> reid_models = {
+    {"yolo26n-reid.onnx","Yolo26n ReID"},
+    {"yolo26s-depth.onnx","Yolo26l Depth"}
 };
 
 cv::dnn::Net *cnet;
@@ -188,6 +194,59 @@ cv::Mat depth(cv::dnn::Net& net, const cv::Mat& frame)
     cv::resize(depthm, resized, frame.size());
 
     return resized;
+}
+
+cv::Mat reid(cv::dnn::Net& net, const cv::Mat& frame)
+{
+    cv::Mat resized;
+
+    cv::resize(frame, resized, cv::Size(448, 448));
+
+    cv::Mat blob = cv::dnn::blobFromImage(resized, 1.0/255.0, {448, 448}, cv::Scalar(), true, false);
+    net.setInput(blob);
+
+    cv::Mat embedding = net.forward();
+
+    cv::normalize(
+        embedding,
+        embedding,
+        1.0,
+        0.0,
+        cv::NORM_L2
+        );
+
+    return embedding;
+}
+
+cv::Mat visualize_embedding(const cv::Mat& embedding, bool colorize=false)
+{
+    double minVal, maxVal;
+    cv::minMaxLoc(embedding, &minVal, &maxVal);
+
+    cv::Mat normalized;
+    embedding.convertTo(
+        normalized,
+        CV_8U,
+        255.0 / (maxVal - minVal),
+        -minVal * 255.0 / (maxVal - minVal)
+        );
+
+    cv::Mat visualization;
+    cv::applyColorMap(
+        normalized,
+        visualization,
+        cv::COLORMAP_TURBO
+        );
+
+    cv::resize(
+        visualization,
+        visualization,
+        cv::Size(1024, 100),
+        0, 0,
+        cv::INTER_NEAREST
+        );
+
+    return visualization;
 }
 
 void debug_outputs(const std::vector<cv::Mat> &outputs)
@@ -372,6 +431,7 @@ int main(int argc, char *argv[])
 
     models=new Yolo26Models(base_models);
     dmodels=new Yolo26Models(depth_models);
+    remodels=new Yolo26Models(reid_models);
 
     if (parser.isSet(gpuOption)) {
         gpu=true;
@@ -412,6 +472,7 @@ int main(int argc, char *argv[])
     if (parser.isSet(modelOption)) {
         models->setBasepath(parser.value(modelOption).toStdString());
         dmodels->setBasepath(parser.value(modelOption).toStdString());
+        remodels->setBasepath(parser.value(modelOption).toStdString());
         //qDebug() << "Loading models from " << basepath;
     }
 
@@ -429,9 +490,11 @@ int main(int argc, char *argv[])
 
     models->setGpu(gpu);
     dmodels->setGpu(gpu);
+    remodels->setGpu(gpu);
 
     models->load();
     dmodels->load();
+    remodels->load();
 
     set_current_network(3 * mbase + mindex);
     set_current_depth_network(0);
@@ -484,6 +547,8 @@ int main(int argc, char *argv[])
     cv::namedWindow(kWinMask, cv::WINDOW_NORMAL | cv::WINDOW_KEEPRATIO);
     cv::namedWindow(kWinDepth, cv::WINDOW_NORMAL | cv::WINDOW_KEEPRATIO);
 
+    cv::Mat pe;
+
     while (cap.read(frame) && run) {
         cv::Mat depFrame, maskFrame;
 
@@ -504,18 +569,28 @@ int main(int argc, char *argv[])
         for (size_t i=0; i<df.size(); i++) {
             const auto d=df[i];
 
+            cv::Rect dstRect=d.box;
+            cv::Rect dstBounds(0, 0, frame.cols-1, frame.rows-1);
+            cv::Rect clipped = dstRect & dstBounds;
+
             if (pred) {
                 cv::rectangle(frame, d.box, cv::Scalar(0, 0, 255), 2);
                 std::string label = cv::format("%d (%.2f)", d.cls, d.score);
                 putText(frame, label, cv::Point(d.box.x, d.box.y), cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 255, 0), 1);
+
+                auto embed=reid(remodels->net(0), frame(clipped));
+                if (!embed.empty()) {
+                    imshow("Embed", visualize_embedding(embed));
+                    if (!pe.empty()) {
+                        float similarity = pe.dot(embed);
+                        qDebug() << similarity;
+                    }
+                    pe=embed;
+                }
             }
 
             if (!d.mask.empty()) {
                 cv::Mat ma=d.mask, o, mfout, cmask;
-
-                cv::Rect dstRect=d.box;
-                cv::Rect dstBounds(0, 0, frame.cols-1, frame.rows-1);
-                cv::Rect clipped = dstRect & dstBounds;
 
                 // mask black bg
                 cv::Mat mf=cv::Mat::zeros(frame.size(), CV_8U);
