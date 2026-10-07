@@ -25,6 +25,19 @@ struct Detection {
     cv::Mat mask;
 };
 
+struct Options {
+    bool bin=false;
+    bool blur=false;
+    bool pred=true;
+    bool reid=false;
+    bool contour=false;
+    bool paused=false;
+    bool showdepth=false;
+    bool gpu=false;
+};
+
+struct Options opt;
+
 cv::TickMeter tm;
 double fps=0;
 int cneti=0;
@@ -241,12 +254,22 @@ cv::Mat visualize_embedding(const cv::Mat& embedding, bool colorize=false)
     cv::resize(
         visualization,
         visualization,
-        cv::Size(1024, 100),
+        cv::Size(512, 50),
         0, 0,
         cv::INTER_NEAREST
         );
 
     return visualization;
+}
+
+void visualize_embedding(cv::Mat &frame, const cv::Mat &e, const cv::Point2i &p)
+{
+    cv::Mat eg;
+    e.convertTo(eg, CV_8U, 127.5, 127.5);
+    cv::resize(eg, eg, cv::Size(512, 32), 0, 0, cv::INTER_NEAREST);
+    cv::Mat roi=frame(cv::Rect(p.x, p.y, 512, 32));
+    cv::cvtColor(eg, eg, cv::COLOR_GRAY2BGR);
+    eg.copyTo(roi);
 }
 
 void debug_outputs(const std::vector<cv::Mat> &outputs)
@@ -381,6 +404,50 @@ void posel(cv::Mat &frame, std::vector<cv::Point3f> pose, int f, int t, const cv
     cv::line(frame, point3to2(pose[f]), point3to2(pose[t]), color, 2);
 }
 
+void visualize_pose(cv::Mat &frame, const std::vector<cv::Point3f> pose)
+{
+    for (size_t pi=0; pi<pose.size(); pi++) {
+        auto cp=pose[pi];
+        // ignore low points
+        if (cp.z>0.5) {
+            auto p=point3to2(cp);
+            cv::circle(frame, p, 4, cv::Scalar(255, 160, 160), 2);
+            std::string pl = cv::format("%zu (%.2f)", pi, cp.z);
+            putText(frame, pl, p, cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(255, 255, 0), 1);
+        }
+    }
+    // Nose to eye
+    posel(frame, pose, 0, 1, cv::Scalar(0,150,255));
+    posel(frame, pose, 1, 3, cv::Scalar(0,150,255));
+
+    // Nose to eye
+    posel(frame, pose, 0, 2, cv::Scalar(0,120,255));
+    posel(frame, pose, 2, 4, cv::Scalar(0,120,255));
+
+    // Shoulders
+    posel(frame, pose, 5, 6, cv::Scalar(60,180,255));
+
+    // hand
+    posel(frame, pose, 6, 8, cv::Scalar(60,180,255));
+    posel(frame, pose, 8, 10, cv::Scalar(60,180,255));
+
+    posel(frame, pose, 5, 7, cv::Scalar(60,180,255));
+    posel(frame, pose, 7, 9, cv::Scalar(60,180,255));
+
+    // body
+    posel(frame, pose, 5, 11, cv::Scalar(160,180,255));
+    posel(frame, pose, 6, 12, cv::Scalar(160,180,255));
+
+    // Feet
+    posel(frame, pose, 11, 12, cv::Scalar(255,180,255));
+
+    posel(frame, pose, 12, 14, cv::Scalar(255,180,255));
+    posel(frame, pose, 14, 16, cv::Scalar(255,180,255));
+
+    posel(frame, pose, 11, 13, cv::Scalar(255,180,255));
+    posel(frame, pose, 13, 15, cv::Scalar(255,180,255));
+}
+
 int main(int argc, char *argv[])
 {
     cv::VideoCapture cap;
@@ -388,7 +455,7 @@ int main(int argc, char *argv[])
     QString file, outfile, moutfile, doutfile;
     int camera=0;
     cv::Mat frame;
-    bool run=true, bin=false, blur=false, pred=true,contour=false, paused=false,showdepth=false,gpu=false;
+    bool run=true;
     bool dcolor=false;
     int f=0;
     int mbase=0,mindex=0;
@@ -434,7 +501,7 @@ int main(int argc, char *argv[])
     remodels=new Yolo26Models(reid_models);
 
     if (parser.isSet(gpuOption)) {
-        gpu=true;
+        opt.gpu=true;
         qDebug() << "GPU Enabled";
     }
 
@@ -488,9 +555,9 @@ int main(int argc, char *argv[])
         qDebug() << "Model type set to " << mindex;
     }
 
-    models->setGpu(gpu);
-    dmodels->setGpu(gpu);
-    remodels->setGpu(gpu);
+    models->setGpu(opt.gpu);
+    dmodels->setGpu(opt.gpu);
+    remodels->setGpu(opt.gpu);
 
     models->load();
     dmodels->load();
@@ -559,12 +626,12 @@ int main(int argc, char *argv[])
             cv::resize(frame, frame, cv::Size(), scale, scale);
         }
 
-        if (showdepth && !dnet->empty()) {
+        if (opt.showdepth && !dnet->empty()) {
             depFrame=depth(*dnet, frame);
             cv::imshow(kWinDepth, visualize_depth(depFrame, dcolor));
         }
 
-         auto df=detect(*cnet, frame, thres, bin);
+        auto df=detect(*cnet, frame, thres, opt.bin);
 
         for (size_t i=0; i<df.size(); i++) {
             const auto d=df[i];
@@ -573,19 +640,22 @@ int main(int argc, char *argv[])
             cv::Rect dstBounds(0, 0, frame.cols-1, frame.rows-1);
             cv::Rect clipped = dstRect & dstBounds;
 
-            if (pred) {
+            if (opt.pred) {
                 cv::rectangle(frame, d.box, cv::Scalar(0, 0, 255), 2);
                 std::string label = cv::format("%d (%.2f)", d.cls, d.score);
                 putText(frame, label, cv::Point(d.box.x, d.box.y), cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 255, 0), 1);
 
-                auto embed=reid(remodels->net(0), frame(clipped));
-                if (!embed.empty()) {
-                    imshow("Embed", visualize_embedding(embed));
-                    if (!pe.empty()) {
-                        float similarity = pe.dot(embed);
-                        qDebug() << similarity;
+                if (opt.reid) {
+                    auto embed=reid(remodels->net(0), frame(clipped));
+                    if (!embed.empty()) {
+                        //imshow("Embed", visualize_embedding(embed));
+                        visualize_embedding(frame, embed, cv::Point(d.box.x, d.box.y));
+                        if (!pe.empty()) {
+                            float similarity = pe.dot(embed);
+                            qDebug() << similarity;
+                        }
+                        pe=embed;
                     }
-                    pe=embed;
                 }
             }
 
@@ -597,12 +667,12 @@ int main(int argc, char *argv[])
                 // mask position on black background
                 auto mroi=mf(clipped);
 
-                if (bin) {
+                if (opt.bin) {
                     cv::Mat binaryMask;
                     cv::threshold(ma, binaryMask, 0.5, 255, cv::THRESH_BINARY);
                     binaryMask.convertTo(binaryMask, CV_8U);
 
-                    if (contour) {
+                    if (opt.contour) {
                         cmask=cv::Mat::zeros(binaryMask.size(), CV_8U);
                         std::vector<std::vector<cv::Point> > cvs;
                         cv::findContours(binaryMask, cvs, cv::RETR_LIST, cv::CHAIN_APPROX_NONE);
@@ -613,13 +683,13 @@ int main(int argc, char *argv[])
                         binaryMask=cmask;
                     }
 
-                    if (blur) {
+                    if (opt.blur) {
                         cv::blur(binaryMask, binaryMask, cv::Size(9, 9));
                     }
                     cv::resize(binaryMask, binaryMask, d.box.size());
                     binaryMask.copyTo(mroi);
                 } else {
-                    if (blur) {
+                    if (opt.blur) {
                         cv::dilate(ma, ma, cv::Mat());
                         cv::blur(ma, ma, cv::Size(9, 9));
                     }
@@ -631,47 +701,9 @@ int main(int argc, char *argv[])
                 imshow(kWinMask, mf);
                 maskFrame=mf;
             }
+
             if (!d.pose.empty()) {
-                for (size_t pi=0; pi<d.pose.size(); pi++) {
-                    auto cp=d.pose[pi];
-                    // ignore low points
-                    if (cp.z>0.5) {
-                        auto p=point3to2(cp);
-                        cv::circle(frame, p, 4, cv::Scalar(255, 160, 160), 2);
-                        std::string pl = cv::format("%zu (%.2f)", pi, cp.z);
-                        putText(frame, pl, p, cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(255, 255, 0), 1);
-                    }
-                }
-                // Nose to eye
-                posel(frame, d.pose, 0, 1, cv::Scalar(0,150,255));
-                posel(frame, d.pose, 1, 3, cv::Scalar(0,150,255));
-
-                // Nose to eye
-                posel(frame, d.pose, 0, 2, cv::Scalar(0,120,255));
-                posel(frame, d.pose, 2, 4, cv::Scalar(0,120,255));
-
-                // Shoulders
-                posel(frame, d.pose, 5, 6, cv::Scalar(60,180,255));
-
-                // hand
-                posel(frame, d.pose, 6, 8, cv::Scalar(60,180,255));
-                posel(frame, d.pose, 8, 10, cv::Scalar(60,180,255));
-
-                posel(frame, d.pose, 5, 7, cv::Scalar(60,180,255));
-                posel(frame, d.pose, 7, 9, cv::Scalar(60,180,255));
-
-                // body
-                posel(frame, d.pose, 5, 11, cv::Scalar(160,180,255));
-                posel(frame, d.pose, 6, 12, cv::Scalar(160,180,255));
-
-                // Feet
-                posel(frame, d.pose, 11, 12, cv::Scalar(255,180,255));
-
-                posel(frame, d.pose, 12, 14, cv::Scalar(255,180,255));
-                posel(frame, d.pose, 14, 16, cv::Scalar(255,180,255));
-
-                posel(frame, d.pose, 11, 13, cv::Scalar(255,180,255));
-                posel(frame, d.pose, 13, 15, cv::Scalar(255,180,255));
+                visualize_pose(frame, d.pose);
             }
         }
 
@@ -691,7 +723,7 @@ int main(int argc, char *argv[])
             writer.write(frame);
         }
 
-        if (dwriter.isOpened() && showdepth && !depFrame.empty()) {
+        if (dwriter.isOpened() && opt.showdepth && !depFrame.empty()) {
             dwriter.write(visualize_depth(depFrame));
         }
 
@@ -750,22 +782,25 @@ int main(int argc, char *argv[])
             run=false;
             break;
         case 'b':
-            bin=!bin;
+            opt.bin=!opt.bin;
             break;
         case 'c':
-            contour=!contour;
+            opt.contour=!opt.contour;
             break;
         case 'x':
             dcolor=!dcolor;
             break;
         case 'm':
-            blur=!blur;
+            opt.blur=!opt.blur;
             break;
         case 'p':
-            pred=!pred;
+            opt.pred=!opt.pred;
             break;
         case 'z':
-            showdepth=!showdepth;
+            opt.showdepth=!opt.showdepth;
+            break;
+        case 'i':
+            opt.reid=!opt.reid;
             break;
         case 'f':
             cv::setWindowProperty(kWinMask, cv::WND_PROP_FULLSCREEN , cv::WINDOW_FULLSCREEN );
@@ -784,7 +819,7 @@ int main(int argc, char *argv[])
             break;
         case '+':
             thres+=0.01;
-        break;
+            break;
         case '-':
             thres-=0.01;
             break;
