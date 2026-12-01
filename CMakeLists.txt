@@ -13,7 +13,7 @@ find_package(QT NAMES Qt6 REQUIRED COMPONENTS Core)
 find_package(Qt6 REQUIRED COMPONENTS Core)
 
 if (UNIX)
-set(OpenCV_DIR "/opt/OpenCV-5.0.0/lib/cmake/opencv5")
+set(OpenCV_DIR "/opt/OpenCV-5.1.0/lib/cmake/opencv5")
 endif (UNIX)
 
 if (MSVC)

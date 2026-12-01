@@ -31,7 +31,7 @@ void Yolo26Models::load_model(int idx)
 {
     auto m=m_models.at(idx);
     try {
-        auto net=cv::dnn::readNetFromONNX(m_basepath+m.onnx, m_gpu ? cv::dnn::ENGINE_CLASSIC : cv::dnn::ENGINE_AUTO);
+        auto net=cv::dnn::readNetFromONNX(m_basepath+m.onnx, cv::dnn::ENGINE_AUTO);
         if (m_gpu) {
             net.setPreferableBackend(cv::dnn::DNN_BACKEND_CUDA);
             net.setPreferableTarget(cv::dnn::DNN_TARGET_CUDA);
@@ -50,7 +50,7 @@ void Yolo26Models::load()
         auto m=m_models.at(i);
         qDebug() << "Loading " << i << m.onnx << " from " << m_basepath;
         try {
-            auto net=cv::dnn::readNetFromONNX(m_basepath+m.onnx, m_gpu ? cv::dnn::ENGINE_CLASSIC : cv::dnn::ENGINE_AUTO);
+            auto net=cv::dnn::readNetFromONNX(m_basepath+m.onnx, cv::dnn::ENGINE_AUTO);
             if (m_gpu) {
                 net.setPreferableBackend(cv::dnn::DNN_BACKEND_CUDA);
                 net.setPreferableTarget(cv::dnn::DNN_TARGET_CUDA);
