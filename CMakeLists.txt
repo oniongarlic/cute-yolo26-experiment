@@ -17,7 +17,7 @@ set(OpenCV_DIR "/opt/OpenCV-5.1.0/lib/cmake/opencv5")
 endif (UNIX)
 
 if (MSVC)
-set(OpenCV_DIR "C:/Development/opencv-5")
+set(OpenCV_DIR "C:/Development/opencv-5.1.0/build")
 endif (MSVC)
 
 find_package(OpenCV REQUIRED)
