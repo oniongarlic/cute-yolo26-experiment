@@ -50,6 +50,11 @@ dmodels = [
     "yolo26x-depth.pt",
 ]
 
+reidmodels = [
+    "yolo26n-reid.pt",
+    "yolo26s-reid.pt",
+]
+
 def process_file(filename):
     print(f"Processing yolo {filename}")
 
@@ -90,6 +95,23 @@ def process_file_d(filename):
      nms=False,       # keep the raw head; YOLO26 is already NMS-free
     )
 
+def process_file_reid(filename):
+    print(f"Processing ReID model {filename}")
+
+    base, _ = os.path.splitext(filename)
+    output = base + ".onnx"
+
+    if os.path.exists(output):
+        print(f"Already processed: {output}")
+        return
+
+    model = YOLO(filename) 
+    model.export(
+     format="onnx",
+     opset=12,        # OpenCV 5 DNN needs opset >= 12
+     imgsz=448,       # fixed square input
+     dynamic=False,   # static shapes avoid a known DNN parsing issue
+    )
 
 for url in models:
     filename = os.path.basename(url)
@@ -98,3 +120,7 @@ for url in models:
 for url in dmodels:
     filename = os.path.basename(url)
     process_file_d(filename)
+
+for url in reidmodels:
+    filename = os.path.basename(url)
+    process_file_reid(filename)

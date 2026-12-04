@@ -25,6 +25,142 @@ struct Detection {
     cv::Mat mask;
 };
 
+struct LumaLUT {
+    float b[256];
+    float g[256];
+    float r[256];
+
+    LumaLUT()
+    {
+        for (uint i = 0; i < 256; ++i) {
+            b[i] = 0.0722f * i;
+            g[i] = 0.7152f * i;
+            r[i] = 0.2126f * i;
+        }
+    }
+
+    uint8_t operator()(uint8_t B, uint8_t G, uint8_t R) const
+    {
+        return static_cast<uint8_t>(cvRound(b[B] + g[G] + r[R]));
+    }
+
+    uint8_t luma(uint8_t B, uint8_t G, uint8_t R)
+    {
+        return static_cast<uint8_t>(cvRound(0.0722 * B + 0.7152 * G + 0.2126 * R));
+    }
+};
+
+
+
+struct WaveForm {
+    cv::Mat counts;
+    cv::Mat flut;
+    uint height;
+    uint width;
+
+    struct LumaLUT lut;
+
+    WaveForm(uint h=256, uint w=1280) {
+        counts = cv::Mat::zeros(h, w, CV_32SC1);
+        height=h;
+        width=w;
+        flut=makeFalseColorLUT();
+    }
+
+    cv::Mat makeFalseColorLUT()
+    {
+        // Exposure level and corresponding BGR color.
+        struct Stop {
+            int level;
+            cv::Vec3b color;
+        };
+
+        const std::array<Stop, 9> stops = {{
+            {  0, { 64,   0,  64}}, // Deep purple
+            { 16, {255,   0,   0}}, // Blue
+            { 32, {255, 255,   0}}, // Cyan
+            { 64, {  0, 255,   0}}, // Green
+            { 96, {128, 128, 128}}, // Gray
+            {160, {  0, 255, 255}}, // Yellow
+            {192, {  0, 165, 255}}, // Orange
+            {224, {  0,   0, 255}}, // Red
+            {255, {255,   0, 255}}  // Magenta
+        }};
+
+        cv::Mat lut(1, 256, CV_8UC3);
+
+        for (int i = 0; i < 256; ++i) {
+            size_t s = 0;
+
+            while (s + 1 < stops.size() - 1 && i > stops[s + 1].level) {
+                ++s;
+            }
+
+            const auto &a = stops[s];
+            const auto &b = stops[s + 1];
+
+            const float t = std::clamp(float(i - a.level) / (b.level - a.level), 0.0f, 1.0f);
+
+            for (int c = 0; c < 3; ++c) {
+                lut.at<cv::Vec3b>(0, i)[c] = cv::saturate_cast<uchar>(a.color[c] * (1.0f - t) + b.color[c] * t);
+            }
+        }
+
+        return lut;
+    }
+
+    cv::Mat falseRGBFrame(const cv::Mat &frame)
+    {
+        cv::Mat falseColor;
+
+        cv::LUT(frame, flut, falseColor);
+
+        return falseColor;
+    }
+
+    cv::Mat fromRGBFrame(const cv::Mat &frame)
+    {
+        if (frame.empty() || frame.type() != CV_8UC3)
+            return {};
+
+        const int fwidth = frame.cols;
+        const int fheight = frame.rows;
+
+        counts.setZero();
+
+        for (int y = 0; y < fheight; ++y) {
+            const cv::Vec3b *row = frame.ptr<cv::Vec3b>(y);
+
+            for (int x = 0; x < fwidth; x++) {
+                const uint8_t B = row[x][0];
+                const uint8_t G = row[x][1];
+                const uint8_t R = row[x][2];
+
+                const uint8_t Y = lut(R,G,B);
+
+                // Map black to the bottom and white to the top.
+                const uint wy = height - 1 - Y;
+
+                ++counts.at<uint>(wy, x);
+            }
+        }
+
+        // Convert accumulated counts to visible intensity.
+        cv::Mat display;
+        cv::normalize(counts, display, 0, 255, cv::NORM_MINMAX);
+        display.convertTo(display, CV_8UC1);
+
+        return display;
+    }
+
+    cv::Mat operator()(const cv::Mat &frame)
+    {
+        return fromRGBFrame(frame);
+    }
+};
+
+struct WaveForm wf(256, 1280);
+
 struct Options {
     bool bin=false;
     bool blur=false;
@@ -34,6 +170,8 @@ struct Options {
     bool paused=false;
     bool showdepth=false;
     bool gpu=false;
+    bool waveform=false;
+    bool falsecolor=false;
 };
 
 struct Options opt;
@@ -73,7 +211,7 @@ std::vector<Model> depth_models = {
 
 std::vector<Model> reid_models = {
     {"yolo26n-reid.onnx","Yolo26n ReID"},
-    {"yolo26s-depth.onnx","Yolo26l Depth"}
+    {"yolo26s-reid.onnx","Yolo26s ReID"}
 };
 
 cv::dnn::Net *cnet;
@@ -81,6 +219,47 @@ std::string cname;
 
 cv::dnn::Net *dnet;
 std::string dname;
+
+cv::Mat waveformUYVY(const uint8_t *data, int width, int height, int rowBytes, int waveformHeight = 256)
+{
+    cv::Mat counts = cv::Mat::zeros(waveformHeight, width, CV_16UC1);
+
+    for (int y = 0; y < height; ++y) {
+        const uint8_t *row = data + y * rowBytes;
+
+        for (int x = 0; x < width; ++x) {
+            // UYVY byte order: U0 Y0 V0 Y1
+            const int Y = row[x * 2 + 1];
+
+            // Limited-range 8-bit Y: 16 = 0 IRE, 235 = 100 IRE.
+            // Display range here is -20 to 120 IRE.
+            const float ire = (Y - 16) * (100.0f / 219.0f);
+
+            int level = cvRound((ire + 20.0f) * (waveformHeight - 1) / 140.0f);
+
+            level = std::clamp(level, 0, waveformHeight - 1);
+
+            // Invert Y so higher signal levels appear at the top.
+            auto &count = counts.at<uint16_t>(
+                waveformHeight - 1 - level, x);
+
+            if (count < 65535)
+                ++count;
+        }
+    }
+
+    // Logarithmic mapping reveals both sparse and dense regions.
+    cv::Mat countsFloat, display;
+    counts.convertTo(countsFloat, CV_32F);
+    cv::log(countsFloat + 1.0f, countsFloat);
+
+    cv::normalize(countsFloat, display, 0, 255, cv::NORM_MINMAX);
+    display.convertTo(display, CV_8UC1);
+
+    return display;
+}
+
+
 
 void blend(const cv::Mat &bg, const cv::Mat &fg, const cv::Mat &mask, cv::Mat &res)
 {
@@ -631,6 +810,16 @@ int main(int argc, char *argv[])
             cv::imshow(kWinDepth, visualize_depth(depFrame, dcolor));
         }
 
+        if (opt.waveform) {
+            auto w=wf(frame);
+            cv::imshow("Waveform", w);
+        }
+
+        if (opt.falsecolor) {
+            auto f=wf.falseRGBFrame(frame);
+            cv::imshow("False Color", f);
+        }
+
         auto df=detect(*cnet, frame, thres, opt.bin);
 
         for (size_t i=0; i<df.size(); i++) {
@@ -801,6 +990,12 @@ int main(int argc, char *argv[])
             break;
         case 'i':
             opt.reid=!opt.reid;
+            break;
+        case 'w':
+            opt.waveform=!opt.waveform;
+            break;
+        case 'e':
+            opt.falsecolor=!opt.falsecolor;
             break;
         case 'f':
             cv::setWindowProperty(kWinMask, cv::WND_PROP_FULLSCREEN , cv::WINDOW_FULLSCREEN );
